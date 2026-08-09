@@ -150,7 +150,7 @@ jobs:
             INSTALLER_PATH="build/${INSTALLER_NAME}"
 
             echo "Downloading QQ NT $NEW_VERSION ($ARCH) ..."
-            if ! curl -fsSL -o "$INSTALLER_PATH" "$URL"; then
+            if ! curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 900 -o "$INSTALLER_PATH" "$URL"; then
               echo "::warning::Failed to download $ARCH installer, skipping"
               rm -f "$INSTALLER_PATH"
               continue
@@ -169,9 +169,12 @@ jobs:
 
             ARTIFACTS+=("${INSTALLER_PATH},${INSTALLER_PATH}.sha256,${INSTALLER_PATH}.sha1,${INSTALLER_PATH}.md5")
 
-            LAST_MODIFIED=$(curl -fsSL -I "$URL" | grep -i '^last-modified:' | sed 's/^last-modified: //i' | tr -d '\r')
+            # 头部请求可能因 CDN 抖动失败；失败时留空即可，不能让 set -e 终止整个工作流
+            LAST_MODIFIED=$(curl -fsSL -I "$URL" | grep -i '^last-modified:' | sed 's/^last-modified: //i' | tr -d '\r' || true)
 
-            METADATA_ENTRIES+=($(jq -n \
+            # 必须加引号：$(...) 未经引号会按空白分词，Last-Modified 含空格会把 JSON 拆成碎片，
+            # 导致后续 jq --argjson 解析失败（工作流一直失败的原因）
+            METADATA_ENTRIES+=("$(jq -n -c \
               --arg arch "$ARCH" \
               --arg url "$URL" \
               --arg sha256 "$SHA256" \
@@ -180,7 +183,7 @@ jobs:
               --argjson size "$FILE_SIZE" \
               --arg last_modified "$LAST_MODIFIED" \
               --arg filename "$INSTALLER_NAME" \
-              '{arch: $arch, url: $url, filename: $filename, size: $size, hashes: {sha256: $sha256, sha1: $sha1, md5: $md5}, last_modified: $last_modified}'))
+              '{arch: $arch, url: $url, filename: $filename, size: $size, hashes: {sha256: $sha256, sha1: $sha1, md5: $md5}, last_modified: $last_modified}')")
           done
 
           # 生成 metadata.json
