@@ -1,4 +1,4 @@
-# QQ NT Windows Versions
+# Software-Mirror: QQ NT (Windows) 版本追踪
 
 自动追踪 [QQ NT (Windows)](https://im.qq.com/) 安装包版本，通过 GitHub Actions 每小时检查更新，自动发布 Release。
 
@@ -88,13 +88,13 @@ QQ_9.9.31_260528_x64_01.exe
 
 ```bash
 # 获取最新 Release 完整信息
-curl -s https://api.github.com/repos/ExLei/QQ.NT-Version-Updater/releases/latest
+curl -s https://api.github.com/repos/ExLei/Software-Mirror/releases/latest
 
 # 仅获取版本号
-curl -s https://api.github.com/repos/ExLei/QQ.NT-Version-Updater/releases/latest | jq -r '.tag_name | ltrimstr("v")'
+curl -s https://api.github.com/repos/ExLei/Software-Mirror/releases/latest | jq -r '.tag_name | ltrimstr("v")'
 
 # 下载 metadata.json 并提取 x64 SHA256
-curl -sLO $(curl -s https://api.github.com/repos/ExLei/QQ.NT-Version-Updater/releases/latest | jq -r '.assets[] | select(.name=="metadata.json") | .browser_download_url')
+curl -sLO $(curl -s https://api.github.com/repos/ExLei/Software-Mirror/releases/latest | jq -r '.assets[] | select(.name=="metadata.json") | .browser_download_url')
 cat metadata.json | jq -r '.architectures[] | select(.arch=="x64") | .hashes.sha256'
 ```
 
@@ -102,8 +102,8 @@ cat metadata.json | jq -r '.architectures[] | select(.arch=="x64") | .hashes.sha
 
 ```bash
 # 下载校验文件和安装包（以 x64 为例）
-curl -sLO https://github.com/ExLei/QQ.NT-Version-Updater/releases/latest/download/QQ_9.9.31.260528_x64.exe.sha256
-curl -sLO https://github.com/ExLei/QQ.NT-Version-Updater/releases/latest/download/QQ_9.9.31.260528_x64.exe
+curl -sLO https://github.com/ExLei/Software-Mirror/releases/latest/download/QQ_9.9.31.260528_x64.exe.sha256
+curl -sLO https://github.com/ExLei/Software-Mirror/releases/latest/download/QQ_9.9.31.260528_x64.exe
 
 # 校验
 sha256sum -c QQ_9.9.31.260528_x64.exe.sha256
