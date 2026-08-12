@@ -18,7 +18,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends jq dnsutils
+        run: |
+          # jq 在 ubuntu-latest 已预装；仅在缺失时尝试安装。
+          # 不依赖 dig/nslookup（DNS 走 DoH），apt-get update 403 抖动不再致命
+          if ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update 2>/dev/null || true
+            sudo apt-get install -y --no-install-recommends jq 2>/dev/null || true
+          fi
+          command -v jq >/dev/null 2>&1 || { echo "::error::jq not available"; exit 1; }
 
       - name: Checkout this repo
         uses: actions/checkout@v5
@@ -34,40 +41,57 @@ jobs:
 
           CDN_URL="https://cdn-go.cn/qq-web/im.qq.com_new/latest/rainbow/windowsConfig.js"
 
-          # Robust DNS resolution using Tencent DNS (119.29.29.29) for Chinese CDN domains
-          resolve_cdn() {
-            local ip
-
-            # Strategy 1: dig with Tencent DNS (cleanest output)
-            ip=$(dig +short cdn-go.cn @119.29.29.29 A 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
-            if [[ -n "$ip" ]]; then echo "$ip"; return 0; fi
-
-            # Strategy 2: nslookup with Tencent DNS, skip DNS server's own address line
-            ip=$(nslookup cdn-go.cn 119.29.29.29 2>/dev/null | grep -E '^Address:' | grep -v '#53' | head -1 | awk '{print $2}')
-            if [[ -n "$ip" ]]; then echo "$ip"; return 0; fi
-
-            # Strategy 3: nslookup with grep -A 2 (Ubuntu format has Name line between)
-            ip=$(nslookup cdn-go.cn 119.29.29.29 2>/dev/null | grep -A 2 "Non-authoritative answer" | grep "Address" | head -1 | awk '{print $2}')
-            if [[ -n "$ip" ]]; then echo "$ip"; return 0; fi
-
+          # DoH 解析（多端点回退）：GitHub runner 位于美国，直连国内 UDP DNS
+          # (119.29.29.29) 频繁被阻断——此前 3 层"回退"其实都在查同一个 DNS 服务器，
+          # 一旦 UDP 不通全部失败。DoH 走 HTTPS，可靠性高得多。
+          # 端点顺序：国内 DoH 优先（拿到国内 CDN 路由），最后 1.1.1.1 兜底。
+          resolve_doh() {
+            local domain="$1"
+            local endpoint ip
+            for endpoint in \
+              "https://doh.pub/dns-query" \
+              "https://dns.alidns.com/resolve" \
+              "https://1.12.12.12/dns-query" \
+              "https://1.1.1.1/dns-query"; do
+              ip=$(curl -fsSL --connect-timeout 10 --max-time 15 \
+                    -H "accept: application/dns-json" \
+                    "${endpoint}?name=${domain}&type=A" 2>/dev/null \
+                    | jq -r '.Answer[]? | select(.type==1) | .data' 2>/dev/null \
+                    | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1) || true
+              if [[ -n "$ip" ]]; then echo "$ip"; return 0; fi
+            done
             return 1
           }
 
-          echo "Resolving cdn-go.cn via Tencent DNS (119.29.29.29)..."
-          if ! CDN_IP=$(resolve_cdn); then
-            echo "::error::Failed to resolve cdn-go.cn via Tencent DNS"
-            exit 1
+          CDN_IP=$(resolve_doh cdn-go.cn) || true
+          RESOLVE_ARGS=()
+          if [[ -n "$CDN_IP" ]]; then
+            RESOLVE_ARGS=(--resolve "cdn-go.cn:443:$CDN_IP")
+            echo "Resolved cdn-go.cn -> $CDN_IP"
+          else
+            echo "::warning::DoH resolution failed, falling back to direct fetch"
           fi
-          echo "Resolved cdn-go.cn: $CDN_IP"
-          echo "$CDN_IP cdn-go.cn" | sudo tee -a /etc/hosts
 
           # Fetch CDN config with X-Forwarded-For hint for domestic routing and cache-busting
           T=$(date +%s)
           echo "Fetching $CDN_URL?t=$T ..."
-          CONTENT=$(curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 -H "X-Forwarded-For: 183.60.209.130" "${CDN_URL}?t=${T}") || {
-              echo "::error::Failed to fetch CDN config from $CDN_URL"
-              exit 1
+          CONTENT=$(curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 --retry-all-errors \
+            -H "X-Forwarded-For: 183.60.209.130" \
+            "${RESOLVE_ARGS[@]}" "${CDN_URL}?t=${T}") || {
+              if [[ -n "$CDN_IP" ]]; then
+                echo "::warning::Fetch via resolved IP failed, retrying direct"
+                CONTENT=$(curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 --retry-all-errors \
+                  -H "X-Forwarded-For: 183.60.209.130" \
+                  "${CDN_URL}?t=${T}") || {
+                    echo "::error::Failed to fetch CDN config from $CDN_URL"
+                    exit 1
+                  }
+              else
+                echo "::error::Failed to fetch CDN config from $CDN_URL"
+                exit 1
+              fi
           }
+
 
           JSON_STR=$(echo "$CONTENT" | sed -n 's/.*var params\s*=\s*\({.*}\)\s*;.*/\1/p')
           if [[ -z "$JSON_STR" ]]; then
@@ -141,6 +165,50 @@ jobs:
             ["arm64"]="$ARM64_URL"
           )
 
+          # 同 check 步：优先国内 DoH 拿 qqdl.gtimg.cn 国内 IP，
+          # 缓解美国 runner 直连 CDN 时 x64 频繁 curl(52) Empty reply
+          resolve_doh() {
+            local domain="$1"
+            local endpoint ip
+            for endpoint in \
+              "https://doh.pub/dns-query" \
+              "https://dns.alidns.com/resolve" \
+              "https://1.12.12.12/dns-query" \
+              "https://1.1.1.1/dns-query"; do
+              ip=$(curl -fsSL --connect-timeout 10 --max-time 15 \
+                    -H "accept: application/dns-json" \
+                    "${endpoint}?name=${domain}&type=A" 2>/dev/null \
+                    | jq -r '.Answer[]? | select(.type==1) | .data' 2>/dev/null \
+                    | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | head -1) || true
+              if [[ -n "$ip" ]]; then echo "$ip"; return 0; fi
+            done
+            return 1
+          }
+
+          CDN_IP=$(resolve_doh qqdl.gtimg.cn) || true
+          if [[ -n "$CDN_IP" ]]; then
+            echo "Resolved qqdl.gtimg.cn -> $CDN_IP"
+          else
+            echo "::warning::DoH resolution failed, downloading directly"
+          fi
+
+          download_installer() {
+            local url="$1" out="$2" ip="$3"
+            local args=()
+            if [[ -n "$ip" ]]; then args=(--resolve "qqdl.gtimg.cn:443:$ip"); fi
+            if curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 900 \
+                 "${args[@]}" -o "$out" "$url"; then
+              return 0
+            fi
+            if [[ -n "$ip" ]]; then
+              echo "::warning::Download via resolved IP failed, retrying direct"
+              curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 900 \
+                -o "$out" "$url"
+            else
+              return 1
+            fi
+          }
+
           for ARCH in x64 x86 arm64; do
             URL="${ARCH_URLS[$ARCH]}"
             if [[ -z "$URL" || "$URL" == "null" || "$URL" == "" ]]; then
@@ -152,7 +220,7 @@ jobs:
             INSTALLER_PATH="build/${INSTALLER_NAME}"
 
             echo "Downloading QQ NT $NEW_VERSION ($ARCH) ..."
-            if ! curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 900 -o "$INSTALLER_PATH" "$URL"; then
+            if ! download_installer "$URL" "$INSTALLER_PATH" "$CDN_IP"; then
               echo "::warning::Failed to download $ARCH installer, skipping"
               rm -f "$INSTALLER_PATH"
               continue
@@ -172,7 +240,11 @@ jobs:
             ARTIFACTS+=("${INSTALLER_PATH},${INSTALLER_PATH}.sha256,${INSTALLER_PATH}.sha1,${INSTALLER_PATH}.md5")
 
             # 头部请求可能因 CDN 抖动失败；失败时留空即可，不能让 set -e 终止整个工作流
-            LAST_MODIFIED=$(curl -fsSL -I "$URL" | grep -i '^last-modified:' | sed 's/^last-modified: //i' | tr -d '\r' || true)
+            HEAD_ARGS=()
+            if [[ -n "$CDN_IP" ]]; then HEAD_ARGS=(--resolve "qqdl.gtimg.cn:443:$CDN_IP"); fi
+            LAST_MODIFIED=$(curl -fsSL -I --connect-timeout 10 --max-time 30 \
+              "${HEAD_ARGS[@]}" "$URL" 2>/dev/null \
+              | grep -i '^last-modified:' | sed 's/^last-modified: //i' | tr -d '\r' || true)
 
             # 必须加引号：$(...) 未经引号会按空白分词，Last-Modified 含空格会把 JSON 拆成碎片，
             # 导致后续 jq --argjson 解析失败（工作流一直失败的原因）
