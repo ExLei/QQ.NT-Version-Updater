@@ -322,6 +322,12 @@ jobs:
 
           # 合并 artifacts 列表
           ALL_ARTIFACTS=$(IFS=,; echo "${ARTIFACTS[*]}" | tr ',' '\n' | sort -u | tr '\n' ',' | sed 's/,$//')
+          if [[ -z "$ALL_ARTIFACTS" ]]; then
+            echo "::error::No installer downloaded, aborting release"
+            exit 1
+          fi
+          # metadata.json 必须在资产列表里（三架构重构时曾遗漏，导致 Release 缺失该文件）
+          ALL_ARTIFACTS="${ALL_ARTIFACTS},build/metadata.json"
           echo "artifacts=$ALL_ARTIFACTS" >> "$GITHUB_OUTPUT"
           echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
 
