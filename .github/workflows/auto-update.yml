@@ -3,7 +3,7 @@ name: QQ NT Version Tracker
 on:
   workflow_dispatch:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '24 7,19 * * *'
 
 concurrency:
   group: qq-nt-update
