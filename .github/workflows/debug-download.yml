@@ -1,4 +1,4 @@
-name: Debug Download Probe
+name: Debug Download Probe 2
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   probe:
-    name: Probe download variants
+    name: Probe round 2
     runs-on: ubuntu-latest
     steps:
       - name: Probe
@@ -17,6 +17,7 @@ jobs:
 
           CDN_URL="https://cdn-go.cn/qq-web/im.qq.com_new/latest/rainbow/windowsConfig.js"
           T=$(date +%s)
+          BROWSER_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
           probe_url() {
             local label="$1" url="$2"; shift 2
@@ -25,38 +26,41 @@ jobs:
             echo "[$label] -> $code"
           }
 
-          BROWSER_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          resolve_doh() {
+            curl -fsSL --connect-timeout 10 --max-time 15 \
+              -H "accept: application/dns-json" \
+              "https://doh.pub/dns-query?name=$1&type=A" 2>/dev/null \
+              | jq -r '.Answer[]? | select(.type==1) | .data' 2>/dev/null \
+              | grep -E '^[0-9.]+$' | head -1
+          }
 
-          echo "=== 1. Config fetch: WITH XFF (current behavior) ==="
-          CONTENT_XFF=$(curl -fsSL --max-time 30 -H "X-Forwarded-For: 183.60.209.130" "${CDN_URL}?t=${T}" 2>/dev/null || true)
-          echo "$CONTENT_XFF" | grep -o 'https://[^"]*x64_01.exe' | head -2
+          echo "=== 1. Config via CN edge (DoH resolve, like main workflow) ==="
+          CDN_IP=$(resolve_doh cdn-go.cn)
+          echo "cdn-go.cn -> $CDN_IP"
+          CONTENT_CN=$(curl -fsSL --max-time 30 --resolve "cdn-go.cn:443:$CDN_IP" \
+            -H "X-Forwarded-For: 183.60.209.130" "${CDN_URL}?t=${T}" 2>/dev/null || true)
+          echo "$CONTENT_CN" | grep -o 'https://[^"]*_01.exe' | head -4
+          X64_CN=$(echo "$CONTENT_CN" | sed -n 's/.*"ntDownloadX64Url":"\([^"]*\)".*/\1/p')
+          echo "x64(CN-edge): $X64_CN"
 
-          echo "=== 2. Config fetch: WITHOUT XFF (runner regional config) ==="
-          CONTENT_DIRECT=$(curl -fsSL --max-time 30 "${CDN_URL}?t=${T}" 2>/dev/null || true)
-          echo "$CONTENT_DIRECT" | grep -o 'https://[^"]*x64_01.exe' | head -2
-
-          X64_URL=$(echo "$CONTENT_XFF" | sed -n 's/.*var params\s*=\s*{.*"ntDownloadX64Url":"\([^"]*\)".*/\1/p')
-          X64_DIRECT=$(echo "$CONTENT_DIRECT" | sed -n 's/.*var params\s*=\s*{.*"ntDownloadX64Url":"\([^"]*\)".*/\1/p')
-          echo "x64(XFF): $X64_URL"
-          echo "x64(direct): $X64_DIRECT"
-
-          echo "=== 3. Probe download variants (1023-byte range) ==="
-          if [[ -n "$X64_URL" ]]; then
-            probe_url "orig default-UA"   "$X64_URL"
-            probe_url "orig browser-UA"   "$X64_URL" -A "$BROWSER_UA"
-            probe_url "orig UA+Referer"   "$X64_URL" -A "$BROWSER_UA" -e "https://im.qq.com/"
-            NT_PATH=$(echo "$X64_URL" | sed 's#/QQNTV2/#/QQNT/#')
-            probe_url "QQNT-variant"      "$NT_PATH"
-            D1=$(echo "$X64_URL" | sed 's#qqdl.gtimg.cn#dldir1.qq.com#')
-            probe_url "dldir1"            "$D1"
-            D1V6=$(echo "$X64_URL" | sed 's#qqdl.gtimg.cn#dldir1v6.qq.com#')
-            probe_url "dldir1v6"          "$D1V6"
-          fi
-          if [[ -n "$X64_DIRECT" && "$X64_DIRECT" != "$X64_URL" ]]; then
-            probe_url "direct-cfg default-UA" "$X64_DIRECT"
-            probe_url "direct-cfg browser-UA" "$X64_DIRECT" -A "$BROWSER_UA"
-            probe_url "direct-cfg UA+Referer" "$X64_DIRECT" -A "$BROWSER_UA" -e "https://im.qq.com/"
+          echo "=== 2. Download probes for CN-edge URL (QQNTV2) ==="
+          if [[ -n "$X64_CN" ]]; then
+            probe_url "qqntv2 default-UA"    "$X64_CN"
+            probe_url "qqntv2 browser-UA"    "$X64_CN" -A "$BROWSER_UA"
+            probe_url "qqntv2 UA+Referer"    "$X64_CN" -A "$BROWSER_UA" -e "https://im.qq.com/"
+            probe_url "qqntv2 HEAD"          "$X64_CN" -I
+            DASH=$(echo "$X64_CN" | sed 's/QQ_9.9.35_260902/QQ_9.9.35-260902/')
+            probe_url "dash-name-variant"    "$DASH"
           fi
 
-          echo "=== 4. Egress IP info ==="
-          curl -s --max-time 15 https://api.ipify.org || true; echo
+          echo "=== 3. Other path guesses for 9.9.35 ==="
+          H="8a8b2a64"
+          probe_url "dldir1/qq/QQNT/Windows"   "https://dldir1.qq.com/qqfile/qq/QQNT/Windows/QQ_9.9.35_260902_x64_01.exe"
+          probe_url "dldir1v6/qq/QQNT/Windows" "https://dldir1v6.qq.com/qqfile/qq/QQNT/Windows/QQ_9.9.35_260902_x64_01.exe"
+          probe_url "dldir1/QQNTV2"            "https://dldir1.qq.com/qqfile/QQNTV2/9.9.35/release/$H/QQ_9.9.35_260902_x64_01.exe"
+          probe_url "qqdl/QQNTV2-guanwang"     "https://qqdl.gtimg.cn/qqfile/QQNTV2/9.9.35/guanwang/$H/QQ_9.9.35_260902_x64_01.exe"
+          probe_url "qqdl/QQNTV2-noHash"       "https://qqdl.gtimg.cn/qqfile/QQNTV2/9.9.35/release/QQ_9.9.35_260902_x64_01.exe"
+
+          echo "=== 4. Control: 9.9.33 (known good last release) ==="
+          probe_url "ctrl 9.9.33 QQNT"  "https://qqdl.gtimg.cn/qqfile/QQNT/9.9.33/release/497e2f1f/QQ_9.9.33_260813_x64_01.exe"
+          probe_url "ctrl 9.9.33 dldir1" "https://dldir1.qq.com/qqfile/QQNT/9.9.33/release/497e2f1f/QQ_9.9.33_260813_x64_01.exe"
