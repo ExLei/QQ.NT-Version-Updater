@@ -1,0 +1,62 @@
+name: Debug Download Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe download variants
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe
+        run: |
+          set -uo pipefail
+
+          CDN_URL="https://cdn-go.cn/qq-web/im.qq.com_new/latest/rainbow/windowsConfig.js"
+          T=$(date +%s)
+
+          probe_url() {
+            local label="$1" url="$2"; shift 2
+            local code
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -r 0-1023 "$@" "$url") || code="ERR"
+            echo "[$label] -> $code"
+          }
+
+          BROWSER_UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+          echo "=== 1. Config fetch: WITH XFF (current behavior) ==="
+          CONTENT_XFF=$(curl -fsSL --max-time 30 -H "X-Forwarded-For: 183.60.209.130" "${CDN_URL}?t=${T}" 2>/dev/null || true)
+          echo "$CONTENT_XFF" | grep -o 'https://[^"]*x64_01.exe' | head -2
+
+          echo "=== 2. Config fetch: WITHOUT XFF (runner regional config) ==="
+          CONTENT_DIRECT=$(curl -fsSL --max-time 30 "${CDN_URL}?t=${T}" 2>/dev/null || true)
+          echo "$CONTENT_DIRECT" | grep -o 'https://[^"]*x64_01.exe' | head -2
+
+          X64_URL=$(echo "$CONTENT_XFF" | sed -n 's/.*var params\s*=\s*{.*"ntDownloadX64Url":"\([^"]*\)".*/\1/p')
+          X64_DIRECT=$(echo "$CONTENT_DIRECT" | sed -n 's/.*var params\s*=\s*{.*"ntDownloadX64Url":"\([^"]*\)".*/\1/p')
+          echo "x64(XFF): $X64_URL"
+          echo "x64(direct): $X64_DIRECT"
+
+          echo "=== 3. Probe download variants (1023-byte range) ==="
+          if [[ -n "$X64_URL" ]]; then
+            probe_url "orig default-UA"   "$X64_URL"
+            probe_url "orig browser-UA"   "$X64_URL" -A "$BROWSER_UA"
+            probe_url "orig UA+Referer"   "$X64_URL" -A "$BROWSER_UA" -e "https://im.qq.com/"
+            NT_PATH=$(echo "$X64_URL" | sed 's#/QQNTV2/#/QQNT/#')
+            probe_url "QQNT-variant"      "$NT_PATH"
+            D1=$(echo "$X64_URL" | sed 's#qqdl.gtimg.cn#dldir1.qq.com#')
+            probe_url "dldir1"            "$D1"
+            D1V6=$(echo "$X64_URL" | sed 's#qqdl.gtimg.cn#dldir1v6.qq.com#')
+            probe_url "dldir1v6"          "$D1V6"
+          fi
+          if [[ -n "$X64_DIRECT" && "$X64_DIRECT" != "$X64_URL" ]]; then
+            probe_url "direct-cfg default-UA" "$X64_DIRECT"
+            probe_url "direct-cfg browser-UA" "$X64_DIRECT" -A "$BROWSER_UA"
+            probe_url "direct-cfg UA+Referer" "$X64_DIRECT" -A "$BROWSER_UA" -e "https://im.qq.com/"
+          fi
+
+          echo "=== 4. Egress IP info ==="
+          curl -s --max-time 15 https://api.ipify.org || true; echo
