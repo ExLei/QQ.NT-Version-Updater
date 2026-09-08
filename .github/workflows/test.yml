@@ -1,0 +1,31 @@
+name: Download Regression Tests
+
+on:
+  push:
+    paths:
+      - '.github/workflows/auto-update.yml'
+      - '.github/workflows/test.yml'
+      - 'scripts/**'
+      - 'tests/**'
+  pull_request:
+    paths:
+      - '.github/workflows/auto-update.yml'
+      - '.github/workflows/test.yml'
+      - 'scripts/**'
+      - 'tests/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check Bash syntax
+        run: |
+          bash -n scripts/download-installer.sh
+          bash -n tests/test-download-installer.sh
+      - name: Test signed and legacy downloads
+        run: bash tests/test-download-installer.sh
